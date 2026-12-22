@@ -21,6 +21,85 @@ iOS 红果免费短剧（bundle `com.phoenix.video`，App Store id 6451407032）
 
 **附：静态分析极限**：直播渲染主体在运行时下载的 `lib_plugin_plugin-live.so`（LIVESDK_VERSION=4250）内，宿主 APK 只有桥接接口；native 层（libttplayer/libsscronet.so）的 IP 重写拼接未反汇编；拉流域名全集不可静态获得（服务端下发）。
 
+## iOS 7.4.7 解密包 + Honggo 去广告插件逆向实证（2026-12-22，v1.5 依据）
+
+样本：巨魔商店「红果短剧_7.4.7_Plus」IPA（bundle `Eggplant.app`，7.4.7.32，主二进制 540MB 已解密，DTXcode 2600 / iOS SDK 26.0 / MinimumOS 15.0.1）。
+
+**注入结构**（4 个非官方二进制；其余 Frameworks 含 `AAASSOptimizer`/`phcpad`/`RealXBase`/`VolcEngineRTC` 等均为 ByteDance 自签 TeamID 96NCRR7UWT，非注入）：
+
+| 文件 | 角色 |
+|---|---|
+| `Frameworks/LoadControl.dylib`（9.5MB，v1.1-4） | 主程序 `LC_LOAD_WEAK_DYLIB` 入口；内嵌完整 **ElleKit**（`_$s7ellekit.Trampoline/MSHookIvar/findSymbol`）的 tweak 加载器 + 崩溃捕获（GCDWebServer/WebDAV 传文件、AI 崩溃分析提示词、崩溃插件自动暂停） |
+| `Frameworks/libsubstrate.dylib` | CydiaSubstrate（LoadControl 依赖） |
+| `Frameworks/Honggo-1.6.4.dylib`（2.4MB） | **功能主体**：去广告 16 项 + 外观/底栏/播放器增强；设置入口「我的 → 设置 → Honggo」；TG 频道 @Naloiafeed |
+| `Frameworks/hongguofn.dylib`（16MB） | 附属 "HGPurify"（`HGPurify.glass.*`）：玻璃 UI/倍速/激励任务；16MB 几乎全是内嵌 base64 JPEG，**非去广告核心** |
+
+**Honggo 的 hook 方式**：不依赖 substrate，纯 ObjC runtime——`objc_lookUpClass` 按名找宿主类 → `class_addMethod`/`class_replaceMethod` 替换 → `method_getImplementation` 存原 IMP → `imp_implementationWithBlock` 注入；类名/选择子全部走 `sel_registerName` 运行时解析（故 `__objc_classname`/`__objc_methtype` 节为空，反 class-dump）。诊断事件 `hook.ads.<class>.<sel>` / `ad.decision` / `ad.scene` / `honggo_feed_filter` / `filtered-page-refill` 写 ndjson。
+
+**核心策略 = 在广告决策层 hook getter 返回 NO/nil，而非视图层移除**（不依赖 UI 树结构，跨版本更稳）。16 项拦截分四组 `ads.startup` / `ads.playback` / `ads.popups` / `ads.misc`，默认全开。与宿主 hook 点、API host、Surge 可拦性对照：
+
+| 拦截项（Honggo 文案） | 宿主类 · 选择子（iOS 7.4.7 实证，∩ 主二进制 methname） | 走的 API（host） | Surge 网络层 |
+|---|---|---|---|
+| 拦截开屏广告 | `SSReadingAdSplashService` · `shouldShowSplashAd` / `shouldShowSplashAtHotLaunch` / `shouldShowSplashAdAtHotLaunchByThirdParty` | `/api/ad/splash/novelapp/v15/`、`/api/ad/splash/stock/realtime/v15/`、`/api/ad/splash/get_atp_config/` → `api*-normal*.fqnovel.com`（白名单） | ✗ |
+| 拦截首页 TopView 广告 | `canShowTopView` / `topviewEnable` | 同上白名单域 | ✗ |
+| 拦截短剧广告、直播和小游戏插播 | `BDADShortVideoNewManager` · `isEnableAd:reason:`（**保留激励等其他类型原路径**）；`SSShortVideoAdService` · `shouldRequestShortVideoAd(:)`；`BDADShortVideoAdStrategyImp` / `SSBizVideoAdImpl` / `SSBizVideoAdCommonAdClient`；`createFeedLiveInsertModelWithRoomModel:`；`createDirectGameContentModelWithCellViewData:source:host:`；`enableSeriesEndDirectGame` | 服务端物料（feed 响应内嵌 cell）+ `webcast*-open*.douyin.com` 信令 + `minigame*-normal.zijieapi.com` | 部分（信令/小游戏 ✓，物料 ✗） |
+| 拦截短剧评论区广告 | `enableCommentAd` / `enableShortVideoCommentAd:` → `SSShortVideoCommentAdService` | 白名单域 | ✗ |
+| 拦截暂停广告 | `shouldRequestPauseAd(:)` / `shouldRequestPauseAdData` / `shouldShowPauseAd` / `canShowPauseAd:videoDataModel:` → `SSBizVideoPauseAdManager(Impl)` | 白名单域 + 素材 CDN | 部分（素材 ✓） |
+| 拦截播放插播广告 | `shouldRequestPatchAd(:)` / `canShowPlotAdWithContext:` / `shouldSkipPatchAdWithContext:` → `SSBizVideoPatchAdService` / `SSBizVideoInVideoPatchAdServiceImp`；`canRequestAdWithPlaybackTime:context:` / `shouldRequestAdWithPlaybackTime:duration:context:` / `checkHomePageAdBasicReqRulesWithEpisodeIndex:` | `/reading/commerceapi/ad/patch_plan/v`、`/delivery_plan/v` → 白名单域；素材 `v*-reading-ad.qznovelvod.com` | 部分（素材 ✓） |
+| 拦截启动电商推广 | `SSStartUpEcomQCPXPopupOperation` / `enableEcomForceCard` | `ecom*-normal*.ecombdapi.com`（v1.5 补 iOS 裸域） | ✓ |
+| 拦截商业与直播领券弹窗 | `canShowPopup:` / `checkCanShowPopup` / `shouldShowBalanceCouponPopup` / `shouldShowExpansionCouponPopup` / `SSBizMonetizationAdPopupOperation` / `SSCouponPopupFrequencyHelper` | `/coupon/popup_get`、`/reading/commerceapi/coupon/popup/v1/` → 白名单域 | ✗ |
+| 拦截福利红包弹窗 | `couldShowRedPacket` / `SSWelfareRedPacketPopupAdapter` | 白名单域 | ✗ |
+| 拦截书城底部广告 | `SSBizAdBookShopBannerMaterialService` / `SSBookStoreKingKongBannerView` | 白名单域 | ✗ |
+| 拦截领券悬浮挂件 | `shouldShowPendant` / `addPendantViewInView:` / `SSECommBookCouponPendantManager` | `/api/promotion/get_floatball` → 白名单域 | ✗ |
+| 拦截小游戏悬浮挂件 | `canShowMiniGamePendantView` / `SSBookStoreMiniGamePendantView` / `SSBookStorePendantManager` | `minigame*-normal.zijieapi.com` | 部分 |
+| 拦截福利标签引导气泡 | `welfareGuide` / `SSWelfareShortVideoCollectTaskPopupHandler` / `tryShowCollectTaskRemindPopup` | 白名单域 | ✗ |
+| 拦截短剧满意度问卷 | `showSurveyWithStyle:videoId:` / `tryShow{ContinueSkip,InnerFlowDetailReturn,InnerFlowQuickSlide,PeriodSkip,SingleVideo,ReadingItem}SurveyIfNeededWithVideoId:` → `SSShortVideoSatisfactionSurveyManager` | 白名单域 | ✗ |
+| 拦截侧栏游戏中心 | `kSSVideoSeriesFeedSideBarGameCenterCell` / `showsGameSection` / `gameEntranceData` / `setSidebarItemVisibleForCellType:visible:` / `gameCenterReminderDotType` | `/reading/commerceapi/sidebar/game_entrance/v1/` | ✗ |
+| 拦截截图识图找同款 | `imageSearchContainer` / `tryShowSearchIconWithInteract:ratio:toShowSearchIcon:animated:` / `finishSearchIconVisibilityTransition:` | 本地截图 + 白名单域 | ✗ |
+
+另有非广告组的隐藏项复用同一套 hook：去除消息红点（`checkRedDot`/`showRedDot`/`doCopyIsVisible:showRedDot:`/`updateSidebarItemRedDotForCellType:show:`）、隐藏关注页推荐用户卡（`isRecommendPeopleCellViewData:`）、隐藏短剧退出收藏弹窗（`tryShowExitRetentionDialog:context:exitScene:`/`needShowExitRetentionDialog:context:`/`shouldBlockCollectExitDialog`/`enableCollectExitRetentionDialogOpt`/`collectExitDialogBlockedScenes`）。
+
+**Feed 过滤层**（网络层无法触及，Honggo 在数据层做）：
+- Hook `createFeedPageDataModelWithCellViewData:listVCContext:` 与 `reqVideoDataIfNeedWithCellViewDataArr:beforeBuild:completion:`，在构建 cell 前过滤数组；识别依据 `canHandleVideoFeedCellViewData:` / `isRecommendPeopleCellViewData:` / `filterable{Episode,Series,Derivate}VideoData` / `insertModel` / `materielData` / `marketing` / `cellType`。
+- 关键词屏蔽（`video.blockedKeywords`，`HGVideoKeywordEditor` 每行一词）：**视频信息包含任一词即整条屏蔽**，匹配字段含 `videoDesc`/`authorNickname`/`recTags`/`recTagInfo`/`tagList`/`mixName`/`seriesName`/`bookName`/`bookAbstract`；「合集」卡片同样纳入。
+- 「跳转微信」整页广告（1.6.4.x 新增）：按 cell 的 `schema` 字段判定。
+- 过滤后空页补拉：事件 `filtered-page-refill`，**连续补拉设突发上限**（防触发服务端频繁访问拦截）。
+
+**红果自家广告 API 面（iOS 7.4.7 硬编码，全部挂 `api*-normal*.fqnovel.com`，本模块白名单 DIRECT）**：
+`/api/ad/`、`/api/ad/v1/{aggregate,banner,byte_union/recall_ads,recall_ads/banner,dislike,inspire,inspire_send,live_cmm,report,report/feedback,splash/stock}`、`/api/ad/v2/ack/splash/`、`/api/ad/preload_ad/v3/`（另见 `ib.snssdk.com`）、`/api/ad/union/sdk/get_ads/`、`/api/ad/personality_switch/`、`/api/ad/feedback/privacy/`、`/api/ad/splash_shake_switch/`、`/api/apps/ad/get_backup_config`、`/api/apps/exit_window/upload_info`（退出挽留）、`/api/apps/popup`、`/api/apps/recommend`、`/api/promotion/get_floatball`、`/api/promotion/v1/coupon/*`、`/api/incentive/{banner/done/coin,coupon/qcpx/*,marketing/done,material/query}`、`/api/reward/coupon/`、`/api/v1/coupon/autoapply/`、`/api/v1/live/promotion/{campaigns,list,pop}`、`/api/v2/live_guide/*`、`/api/v2/commerce/bff/homepage`、`/api/v2/commerce/common/impression`、`/reading/commerceapi/{ad/*,coupon/popup,mall/promotion,sidebar/game_entrance}`、`/reading/bookapi/{interactive/series/ad_strategy,ug_check_ad}`、`/reading/user/ad_free/*`、`/gecko/resource/ad_report/report/template.js`（离线包）。
+→ **MITM 已定案死路（TTNet Cronet 不信用户 CA），这些端点网络层结构性不可拦**；Honggo 的 `isEnableAd:reason:` 等决策层 hook 是唯一手段。本模块对这一层的价值 = 拦第三方 SDK 域 + 素材 CDN + 埋点 + 直播信令，让"决策为是"的广告拿不到物料。
+
+**第三方 SDK 域（iOS 7.4.7 硬编码，网络层可拦，v1.5 落地）**：
+
+| 域 | iOS 7.4.7 证据 | v1.5 动作 |
+|---|---|---|
+| `ad.zijieapi.com` | BDASDK 直连：`/api/ad/v1/{banner,inspire,patch,dislike,report,inspire_preload,inspire_send}`、`/api/incentive/marketing/done`；`BDARFeedbackManager` / `AdMetaverseBidInspireEngine` 上下文；另有动态 host `https://%@/api/ad/v1` | 脚本 pattern + MITM（无填充信封）；注释 REJECT 作回退 |
+| `byted.ad.basekit.net` | `BDASDKSettingsManager` 设置端点（`kBDASDKSettingsManagerSettingsKey` 旁） | REJECT + Host |
+| `ib.snssdk.com` | `https://ib.snssdk.com/api/ad/preload_ad/v3/` | REJECT + Host |
+| `tnc3-bjlgy.snssdk.com` | iOS 唯一 bjlgy host（zijieapi/bytedance 后缀为 Android 形态） | 通配 `tnc*-bjlgy*.snssdk.com` |
+| `ecom.` / `ec.` / `isaas.ecombdapi.com` | 裸域（无 -normal/-core），`ec.ecombdapi.com/order/*` | REJECT（不加 pre-matching，与原 ecom 段同策略） |
+| `growth.ecombdapi.com` | `/growth/marketing_express/meGetMarketingResourceV2/`（营销资源投放） | REJECT |
+
+**iOS 二进制 0 命中（Android 专用或服务端下发，保留兼容不删）**：`pangolin-sdk-toutiao*`、`pglstatp-*`、`pangle.io`、`ad.pangle.cn`、`ad.pangolin.cn`、`p*-ad-sign.byteimg.com`、`p3/p9-mgsdk-sign.byteimg.com`、`p1-luckycatopen.byteimg.com`、`v*-reading-ad.qznovelvod.com` 族、`qznovelvod.com`/`fqnovelvod.com` 全部子域（播放 URL 服务端下发，SNI 规则运行时仍有效）、`v9-default.tt.x.bsgslb.cn`、8 个伪装 CDN、`applog.fqnovel.com`、`-misc.fqnovel.com`、`gurd.snssdk.com`（iOS 的 gurd 只出现在 `bytegecko.com/.../byte-gurd-source-gr/` 路径，属 H5 离线包）、`dig.zjurl.cn`、`101.36.166.16/30`、`hongguoapp.com`、`hongguosdk.com`、`zlink.fqnovel.com`、`v0-video-cn-private`。iOS 实际在用的 httpdns 域为 `dig.bdurl.net`（2 处）+ `DOMAIN-KEYWORD,httpdns`（46 处 `enable_httpdns*`/`tmp_cronet_httpdns_*` 开关键）。
+
+**iOS 侧用途与 Android 不同的域（v1.5 加注，未改规则）**：
+- `ndcpp.com`：iOS 以 `vc-brain`/`vc-brain-new`/`vc-alive`/`vc-index`/`vc-mirror`/`lf*-vccdn` 形态出现在 TTNet 配置旁，配合嵌入的 `VolcEngineRTC.framework`（`ByteRTCEngineDelegate`/`ByteRTCRoomDelegate`）服务一起看/语音房等 RTC 功能；Android 实抓承载广告。保留拦截，回退开关已加。
+- `lf{3,6,9}-mgsdk-sign.dailygn.com`：**TMA 小程序 jssdk**（`/developer/misc/jssdk`，`bdp_ttpkg_config`/`preload_*`/`tma_*` 上下文），不是广告，未拦是对的。
+- `eggplant.snssdk.com/native`：红果自家 API（eggplant = 内部代号，bundle `com.phoenix.video`），必须放行。
+- `minigame.zijieapi.com`（裸域）：仅 `/micro_game_feedback/*` 反馈端点，未加（`-normal` 族已拦 API 本体）。
+- `p3-developer-sign.bytemaimg.com`：iOS 有 1 处硬编码静态图，拦截后可能缺一张占位图，低风险。
+
+### v1.5 更新日志（2026-12-22）
+
+1. **穿山甲 SDK iOS 真身**：`ad.zijieapi.com` 纳入 `[Script]` pattern 与 `[MITM]` hostname，走无填充信封（与 `is.snssdk.com` 同策略，避免 REJECT 触发 SDK 重试）；`[Rule]` 留注释 REJECT 作证书固定回退
+2. `byted.ad.basekit.net`（BDASDK 设置端点）REJECT + Host
+3. `ib.snssdk.com`（iOS 裸域广告预加载）REJECT + Host
+4. 电商推广位补 iOS 裸域 `ecom.`/`ec.`/`isaas.ecombdapi.com` + `growth.ecombdapi.com`
+5. TNC bjlgy 族补 `snssdk.com` 后缀
+6. `ndcpp.com` 加注 iOS RTC 用途与回退提示（规则未动）
+7. Android 专用项（`dig.zjurl.cn`/`101.36.166.16/30`/8 伪装 CDN/`hongguoapp|hongguosdk`）标注 iOS 0 命中，保留
+8. `scripts/hongguo_ads.js` 日志带 `[host]` 前缀，便于双域实机验证；逻辑不变
+
 ## v1.2 更新日志（2026-10-26）
 
 针对「模块置底仍被主配置 China 域名集压制」与「直播广告音视频照播」的根因修复。
@@ -123,6 +202,7 @@ APK 静态提取出的第一方广告/直播卡端点（host `api*-normal-*.fqno
 |---|---|---|
 | 域名层（无需 MITM，拦掉大头） | `[Rule]` REJECT | 穿山甲 SDK 族（pangolin/pglstatp/pangle）、红果自有广告投放 API（`ads*-normal*.zijieapi.com`，三机房 -hl/-lf/-lq 全覆盖）、贴片广告视频 CDN（`v*-reading-ad.qznovelvod.com`，正片 `reading-video` 显式放行）、广告签名图床（`p*-ad-sign.byteimg.com`）、埋点上报 |
 | 路径层（需 MITM） | `[Map Local]` 空 JSON + `[URL Rewrite]` reject | 穿山甲 `get_ads` 聚合接口、红果自有 API 广告路径 `*.snssdk.com/api/ad/`、开屏素材包 `gurd` 下发 |
+| 决策层（dylib hook，Surge 不可达） | ObjC runtime `class_replaceMethod`（Honggo 1.6.4 的做法） | 红果自家广告 API 驱动的开屏/插播/激励/暂停/悬浮球/领券/红包/挽留/问卷——全部走 `api*-normal*.fqnovel.com` 白名单域，MITM 死路，**本模块结构性不覆盖**；本模块对这一层的价值=拦第三方 SDK 域+素材 CDN+埋点+直播信令，让"决策为是"的广告拿不到物料 |
 
 ## 验证清单（装模块后）
 
@@ -139,6 +219,9 @@ APK 静态提取出的第一方广告/直播卡端点（host `api*-normal-*.fqno
 - 商城用不了 → 注释 `ecombdapi.com` 段
 - 小游戏入口没了 → 注释 `minigame*` 两行
 - 登录异常 → 注释 `i*.snssdk.com` 几行
+- 加 `ad.zijieapi.com` 后红果转圈 → 该域有证书固定：从 `[MITM]` hostname 删掉它，启用 `[Rule]` 穿山甲段注释的 `DOMAIN,ad.zijieapi.com,REJECT` 行退回断连模式
+- iOS 一起看/语音房连不上 → 注释 `ndcpp.com`（iOS 侧为 VolcEngine RTC 基建，见下方章节）
+- 装 v1.5 后 App 启动异常 → 先注释 `byted.ad.basekit.net`（BDASDK 设置端点，SDK 基建层）
 
 ## 关键设计依据（2026-10-25 实测/调研）
 
@@ -153,12 +236,13 @@ APK 静态提取出的第一方广告/直播卡端点（host `api*-normal-*.fqno
 
 已关闭（2026-10-28 反编译定案）：~~api/ad 承载子域~~、~~feed 广告字段名~~（字段已实证（card_json/AdRemainNaturalMaterials/ShowType 604/605），但 MITM 死路使改写脚本不可行，条目关闭）；~~MITM 灰度序列~~（作废）。
 
-- [ ] iPhone 实机验证 v1.4：dig.zjurl.cn / IP-CIDR 101.36.166.16/30 是否同款生效（Android 包实证，iOS 构建待证）
+- [ ] iPhone 实机验证 v1.4：dig.zjurl.cn / IP-CIDR 101.36.166.16/30 是否同款生效（**iOS 7.4.7 二进制 0 命中，判为 Android 专用**；保留无害，验证优先级降为低）
 - [ ] .sdp 拉流形态实抓（若出现即开注释实验位）
 - [ ] sinfonline UG 挂件域 / zlink.fqnovel.com / v0-video-cn-private 在 iOS 流量中的出现率（决定注释可选位去留）
-- [ ] jadx 跑完后复核 smali @SerializedName 结论（目标类已核，模型类增量复核）
-- [ ] 开屏广告专用端点（现有规则未覆盖，可能在 ssconfig/ab/config 下发）
-- [ ] `hongguoapp.com` / `hongguosdk.com`（Tartarus2014 单一来源）与 8 个随机子域 CDN 在 iOS 侧是否实际出现
+- [x] jadx 跑完后复核 smali @SerializedName 结论（2026-10-28 完成：全量 jadx 在 54% 处 OOM 挂掉；改用 --single-class 定点反编译交叉验证 s63.n 与 AigcToLiveCard，门禁四分支日志/倒计时公式 (值+0.1)×1000ms/forced_viewing_time 字段与 smali 完全一致，结论可靠）
+- [x] 开屏广告专用端点 —— **已定位但网络层不可拦**（2026-12-22 iOS 解密包）：`/api/ad/splash/novelapp/v15/` + `/api/ad/splash/stock/realtime/v15/` + `/api/ad/splash/get_atp_config/` + `/api/ad/v2/ack/splash/`，全部挂 `api*-normal*.fqnovel.com` 白名单域；决策层 hook `SSReadingAdSplashService.shouldShowSplashAd` 才能拦（Honggo 做法，见下方章节）。条目关闭
+- [ ] `hongguoapp.com` / `hongguosdk.com`（Tartarus2014 单一来源）与 8 个随机子域 CDN 在 iOS 侧是否实际出现（**iOS 7.4.7 二进制 0 硬编码**；若实抓也不出现可降级为注释位）
+- [ ] v1.5 实机验证（2026-12-22 落地，待 iPhone 抓包）：① `ad.zijieapi.com` 脚本是否命中（Surge 日志应出现 `[ad.zijieapi.com]` 前缀）且红果不转圈；② `ib.snssdk.com` / `growth.ecombdapi.com` / `tnc3-bjlgy.snssdk.com` / `byted.ad.basekit.net` 在 iOS 流量的实际出现率；③ `ndcpp.com` 拦截是否影响 iOS 一起看/语音房
 
 ## 上游致谢
 

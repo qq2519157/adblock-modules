@@ -4,7 +4,22 @@
 #!category=去广告
 #!homepage=https://github.com/qq2519157/adblock-modules
 #!raw-url=https://raw.githubusercontent.com/qq2519157/adblock-modules/main/surge/HongGuoDuanJu.sgmodule
-#!date=2026-10-28
+#!date=2026-12-22
+#
+#
+# v1.5 (2026-12-22，依据红果 iOS 7.4.7 (7.4.7.32) 解密 IPA 静态分析 + 巨魔商店 Plus 包内
+#        Honggo 1.6.4 去广告插件的 hook 点逆向)：
+#   1. 穿山甲 SDK iOS 真身：ad.zijieapi.com（BDASDK 直连广告域；iOS 二进制 0 命中 pangolin-sdk-toutiao*）
+#      → [Script] pattern + [MITM] hostname 纳入，返回无填充信封；[Rule] 留注释 REJECT 作回退
+#   2. BDASDK 设置端点 byted.ad.basekit.net 纳入 REJECT（SDK 基建层级）
+#   3. 广告预加载 ib.snssdk.com（iOS 裸域，/api/ad/preload_ad/v3/ 硬编码）纳入 REJECT+[Host]
+#   4. 电商推广位补 iOS 裸域 ecom./ec./isaas.ecombdapi.com + growth.ecombdapi.com（marketing_express 营销资源）
+#   5. TNC bjlgy 调度族补 snssdk.com 后缀（iOS 实证 tnc3-bjlgy.snssdk.com）
+#   6. ndcpp.com 加注：iOS 侧为 VolcEngine VC SDK（RTC 基建），与 Android 实抓用途不同，保留并给回退提示
+#   7. 红果自家广告 API（开屏/插播/激励/悬浮球/领券/挽留）全部走 api*-normal*.fqnovel.com 白名单域，
+#      MITM 已定案死路 → 网络层结构性不可拦，只能由 dylib hook 决策层（Honggo 的做法）处理；详见 docs
+#   8. Android 专用项标注：dig.zjurl.cn / IP-CIDR 101.36.166.16/30 / 8 个伪装 CDN / hongguoapp|hongguosdk
+#      在 iOS 二进制均 0 命中，保留兼容不删
 #
 # v1.2 (2026-10-26)：
 #   1. 全量补 extended-matching（官方参数，同时匹配 TLS SNI 与 HTTP Host 头，专治
@@ -67,7 +82,8 @@ DOMAIN-SUFFIX,hongguo.douyin.com,DIRECT,extended-matching
 #   证据 mc5/a.java:13 ttnet_prefer_dns_addr）
 DOMAIN-KEYWORD,httpdns,REJECT,extended-matching,pre-matching
 DOMAIN,dig.zjurl.cn,REJECT,extended-matching,pre-matching
-# httpdns 硬编码 IP 表兜底（101.36.166.16-19 恰 4 地址；Android 包实证，iOS 侧待验证）
+# httpdns 硬编码 IP 表兜底（101.36.166.16-19 恰 4 地址；Android 包实证；iOS 7.4.7 二进制 0 命中，
+# 属 Android 专用——保留无害，dig.zjurl.cn 同理；iOS httpdns 域仍为 dig.bdurl.net，2 处硬编码）
 IP-CIDR,101.36.166.16/30,REJECT,no-resolve
 
 # ── 直播带货卡片信令（直播间开放接口=卡片数据源；用户实抓+四独立上游印证）────
@@ -83,6 +99,16 @@ DOMAIN-WILDCARD,pangolin*.snssdk.com,REJECT,extended-matching,pre-matching
 #DOMAIN,lf6-webcastcdn-tos-sign.douyinstatic.com,REJECT,extended-matching,pre-matching
 
 # ── 穿山甲 / Pangle 广告 SDK ────────────────────────────────────────────────
+# v1.5 注（iOS 7.4.7 解密包）：下列 pangolin-sdk-toutiao*/pglstatp-*/pangle 域在 iOS 二进制均 0 命中
+# （Android 实抓 / 服务端下发），保留兼容；iOS 上穿山甲 SDK（内部名 BDASDK）实际直连
+# ad.zijieapi.com：/api/ad/v1/{banner,inspire,patch,dislike,report,inspire_preload,inspire_send}
+# （BDARFeedbackManager / AdMetaverseBidInspireEngine 上下文）。与 is.snssdk.com 同策略——
+# REJECT 断连会触发 SDK 重试，交由 [Script] 返回无填充信封（MITM hostname 已加）。
+# 若该域有证书固定导致转圈：从 [MITM] 删掉 ad.zijieapi.com，再启用下行退回断连模式。
+#DOMAIN,ad.zijieapi.com,REJECT,extended-matching,pre-matching
+# BDASDK 设置端点（kBDASDKSettingsManagerSettingsKey 上下文，SDK 基建、与 pangolin-sdk 同层级；
+# 拦后 SDK 回落内置默认。App 启动异常先注释此行）
+DOMAIN,byted.ad.basekit.net,REJECT,extended-matching,pre-matching
 DOMAIN-SUFFIX,pangolin-sdk-toutiao.com,REJECT,extended-matching,pre-matching
 DOMAIN-SUFFIX,pangolin-sdk-toutiao1.com,REJECT,extended-matching,pre-matching
 DOMAIN-SUFFIX,pangolin-sdk-toutiao-b.com,REJECT,extended-matching,pre-matching
@@ -124,8 +150,10 @@ DOMAIN,tnc3-aliec2.zijieapi.com,REJECT,extended-matching,pre-matching
 DOMAIN,tnc0-alisc1.zijieapi.com,REJECT,extended-matching,pre-matching
 DOMAIN,tnc0-aliec2.zijieapi.com,REJECT,extended-matching,pre-matching
 # bjlgy 调度族（dns105 内置表 send_tnc_host_arrays 证实，mc5/a.java:13）
+# v1.5：iOS 7.4.7 实证 bjlgy 挂在 snssdk.com 下（tnc3-bjlgy.snssdk.com），补第三后缀
 DOMAIN-WILDCARD,tnc*-bjlgy*.zijieapi.com,REJECT,extended-matching,pre-matching
 DOMAIN-WILDCARD,tnc*-bjlgy*.bytedance.com,REJECT,extended-matching,pre-matching
+DOMAIN-WILDCARD,tnc*-bjlgy*.snssdk.com,REJECT,extended-matching,pre-matching
 
 # ── 广告弹窗 / 跳转 / 落地页（均有证书固定，域名层 REJECT 不受 pinning 影响）────
 DOMAIN,zlink.ugsdk.cn,REJECT,extended-matching,pre-matching
@@ -138,11 +166,22 @@ DOMAIN,activity-ag.awemeughun.com,REJECT,extended-matching,pre-matching
 DOMAIN,dig.bdurl.net,REJECT,extended-matching,pre-matching
 
 # ── 电商推广位（想用红果内置商城就注释这一段）──────────────────────────────
+# v1.5（iOS 7.4.7 实证）：iOS 子域为裸域形态 ecom. / ec. / isaas.（无 -normal/-core 后缀，
+# 上方 Android 形态通配匹配不到）；另有 growth.ecombdapi.com 承载 /growth/marketing_express/
+# meGetMarketingResourceV2/（营销资源投放）。四条与上方同策略：不加 pre-matching，保留可覆盖性。
 DOMAIN-WILDCARD,ecom*-normal*.ecombdapi.com,REJECT,extended-matching
 DOMAIN-WILDCARD,ec*-core*.ecombdapi.com,REJECT,extended-matching
 DOMAIN-WILDCARD,isaas*-normal*.ecombdapi.com,REJECT,extended-matching
+DOMAIN,ecom.ecombdapi.com,REJECT,extended-matching
+DOMAIN,ec.ecombdapi.com,REJECT,extended-matching
+DOMAIN,isaas.ecombdapi.com,REJECT,extended-matching
+DOMAIN,growth.ecombdapi.com,REJECT,extended-matching
 
 # ── 随机子域广告 CDN（安卓实抓确认的伪装域名）──────────────────────────────
+# v1.5 注（iOS 7.4.7 解密包）：本段 8 域在 iOS 二进制均 0 硬编码（服务端下发或 Android 专用），
+# 保留不动；唯 ndcpp.com 在 iOS 以 vc-brain/vc-alive/vc-index/vc-mirror/*-vccdn 形态出现于
+# TTNet 配置旁，配合嵌入的 VolcEngineRTC.framework 服务一起看/语音房等 RTC 功能——iOS 用途
+# 与 Android 实抓不同。若 iOS 上一起看/语音房连不上，先注释 ndcpp.com 这一行。
 DOMAIN-SUFFIX,comfylink.com,REJECT,extended-matching,pre-matching
 DOMAIN-SUFFIX,ndcpp.com,REJECT,extended-matching,pre-matching
 DOMAIN-SUFFIX,ydycdn.com,REJECT,extended-matching,pre-matching
@@ -165,13 +204,16 @@ DOMAIN,i.snssdk.com,REJECT,extended-matching,pre-matching
 DOMAIN,i-lq.snssdk.com,REJECT,extended-matching,pre-matching
 DOMAIN,i-hl.snssdk.com,REJECT,extended-matching,pre-matching
 DOMAIN,ib-lq.snssdk.com,REJECT,extended-matching,pre-matching
+# v1.5：iOS 7.4.7 为裸域形态（https://ib.snssdk.com/api/ad/preload_ad/v3/ 广告预加载硬编码实证）；
+# iOS 二进制无 ib-lq/-hl 机房变体，上行在 iOS 侧不命中、保留兼容 Android
+DOMAIN,ib.snssdk.com,REJECT,extended-matching,pre-matching
 DOMAIN-KEYWORD,applog.fqnovel.com,REJECT,extended-matching,pre-matching
 DOMAIN-KEYWORD,-misc.fqnovel.com,REJECT,extended-matching,pre-matching
 # 机房后缀形态（mon11-misc-lf/hl/lq：关键字 -misc.fqnovel.com 匹配不到夹了机房名的形态）
 DOMAIN-WILDCARD,mon*-misc*.fqnovel.com,REJECT,extended-matching,pre-matching
 DOMAIN-WILDCARD,log*-applog*.fqnovel.com,REJECT,extended-matching,pre-matching
 DOMAIN-WILDCARD,rtlog*-applog*.fqnovel.com,REJECT,extended-matching,pre-matching
-# is.snssdk.com 故意放行：交给下方脚本返回无填充信封（断连会触发 SDK 重试）
+# is.snssdk.com / ad.zijieapi.com 故意放行：交给下方脚本返回无填充信封（断连会触发 SDK 重试）
 #DOMAIN,is.snssdk.com,REJECT
 #DOMAIN,is-lq.snssdk.com,REJECT
 #DOMAIN-SUFFIX,hongguoapp.com,REJECT
@@ -214,6 +256,7 @@ pangolin*.snssdk.com = 127.0.0.1
 *pglstatp-toutiao.com = 127.0.0.1
 *pglstatp-toutiao-b.com = 127.0.0.1
 *pangle.io = 127.0.0.1
+byted.ad.basekit.net = 127.0.0.1
 v*-reading-ad.qznovelvod.com = 127.0.0.1
 v*-bd-daily-reading-ad.qznovelvod.com = 127.0.0.1
 v*-se-daily-reading-ad.qznovelvod.com = 127.0.0.1
@@ -239,9 +282,11 @@ i.snssdk.com = 127.0.0.1
 i-lq.snssdk.com = 127.0.0.1
 i-hl.snssdk.com = 127.0.0.1
 ib-lq.snssdk.com = 127.0.0.1
+ib.snssdk.com = 127.0.0.1
 dig.zjurl.cn = 127.0.0.1
 tnc*-bjlgy*.zijieapi.com = 127.0.0.1
 tnc*-bjlgy*.bytedance.com = 127.0.0.1
+tnc*-bjlgy*.snssdk.com = 127.0.0.1
 v9-default.tt.x.bsgslb.cn = 127.0.0.1
 *comfylink.com = 127.0.0.1
 *ndcpp.com = 127.0.0.1
@@ -252,13 +297,17 @@ v9-default.tt.x.bsgslb.cn = 127.0.0.1
 *jomoxc.com = 127.0.0.1
 *wmzfylgdsz.com = 127.0.0.1
 # 勿入黑洞：-ad-sign 族（p3-ad-sign 白名单无法在 [Host] 表达例外）、ecombdapi（商城可关）、
+# ad.zijieapi.com（同 is.snssdk.com，交脚本返回信封；黑洞会让连接到不了 MITM）、
 # 全部 fqnovel/fqnovelvod/byteimg/douyinpic 正片与图床域
 
 [Script]
 # 穿山甲 get_ads「无填充」信封（官方错误码 20001/reason 112）
 # 脚本（本仓库 scripts/hongguo_ads.js，改编自 app2smile/rules adsense.js 穿山甲分支）
-HongGuo_AdEnvelope = type=http-response, pattern=^https?:\/\/(?:[^\/]*pangolin-sdk-toutiao[^\/]*|is\.snssdk\.com)\/api\/ad\/, requires-body=true, script-path=https://raw.githubusercontent.com/qq2519157/adblock-modules/main/scripts/hongguo_ads.js, script-update-interval=86400
+# v1.5：pattern 新增 ad.zijieapi.com（iOS 7.4.7 实证的 BDASDK 直连广告域，见 [Rule] 穿山甲段注释）
+HongGuo_AdEnvelope = type=http-response, pattern=^https?:\/\/(?:[^\/]*pangolin-sdk-toutiao[^\/]*|is\.snssdk\.com|ad\.zijieapi\.com)\/api\/ad\/, requires-body=true, script-path=https://raw.githubusercontent.com/qq2519157/adblock-modules/main/scripts/hongguo_ads.js, script-update-interval=86400
 
 [MITM]
 # ⚠️ 若红果打不开/一直转圈：先删 *.snssdk.com；再不行删掉整个 [MITM] 段退回纯域名版
-hostname = %APPEND% *.pangolin-sdk-toutiao.com, *.pangolin-sdk-toutiao1.com, *.pangolin-sdk-toutiao-b.com, gurd.snssdk.com, is.snssdk.com, *.snssdk.com
+# ⚠️ v1.5：若加 ad.zijieapi.com 后红果转圈（该域可能有证书固定），从本行删掉它，
+#    并启用 [Rule] 穿山甲段里注释的 DOMAIN,ad.zijieapi.com,REJECT 行退回断连模式
+hostname = %APPEND% *.pangolin-sdk-toutiao.com, *.pangolin-sdk-toutiao1.com, *.pangolin-sdk-toutiao-b.com, gurd.snssdk.com, is.snssdk.com, ad.zijieapi.com, *.snssdk.com
